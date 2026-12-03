@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="ko"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>리뷰 가림판</title>
+<style>
+*{box-sizing:border-box}html{color-scheme:dark}body{margin:0;background:#100f0e;color:#f7f5ef;font:16px/1.55 Inter,"Malgun Gothic",sans-serif}main{max-width:930px;margin:auto;padding:42px clamp(16px,5vw,56px)}h1{font-size:clamp(29px,5vw,46px);letter-spacing:-.055em;margin:0}h2{font-size:18px;margin:0}p{margin:6px 0 18px;color:#c3beb6}section{background:#1d1c1a;padding:clamp(17px,4vw,32px);border-radius:17px;margin-top:20px}button,select,textarea{font:inherit}button,select{cursor:pointer;border-radius:24px;border:1px solid #585550;padding:7px 16px;background:#292826;color:#f7f5ef}button:disabled{opacity:.5;cursor:wait}button:focus-visible,select:focus-visible,summary:focus-visible,textarea:focus-visible{outline:3px solid #c9dc93;outline-offset:3px}.row{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}.go{background:#f7f5ef;color:#141311;font-weight:600}textarea{width:100%;display:block;resize:vertical;min-height:140px;padding:14px 16px;margin:16px 0;border:1px solid #67635c;border-radius:8px;background:#141311;color:#f7f5ef;font:20px/1.55 Georgia,serif}label{font-size:15px}#status{display:block;color:#cfdfaa;margin-top:10px}#status:empty{margin:0}#review{font:clamp(21px,3vw,29px)/1.65 Georgia,serif;white-space:pre-wrap;overflow-wrap:anywhere;margin:12px 0 0}.mask{font:600 15px/1.5 Inter,"Malgun Gothic",sans-serif;color:#dfebc5;background:#30392a;border:0;vertical-align:middle;margin:2px 4px 2px 0}.opened{font:inherit;color:inherit;text-align:left;margin:0;padding:0 4px;border:0;border-radius:3px;background:#32362c;white-space:pre-wrap}#counts{color:#c3beb6;font-size:14px}[hidden]{display:none!important}button:hover{filter:brightness(1.14)}
+</style>
+<main><header><h1>리뷰 가림판</h1><p>영어 도서 리뷰를 입력하면 스포일러로 판단한 문장을 가립니다.</p></header>
+<section><div class="row"><h2><label for="input">영어 리뷰 원문</label></h2><button id="example">예시 입력</button></div>
+<textarea id="input" lang="en" maxlength="20000" placeholder="Paste your book review here."></textarea>
+<div class="row"><label>가림 강도 <select id="mode"><option value="standard">기본 · 80% 목표</option><option value="strong">강하게 · 90% 목표</option></select></label><button class="go" id="go">스포일러 가리기</button></div>
+<output id="status" role="status"></output></section>
+<section id="result" hidden><div class="row"><h2>가려진 리뷰</h2><span id="counts"></span></div>
+<div id="review" lang="en"></div><button id="edit" style="margin-top:20px">원문 수정</button></section></main>
+<script>
+const el=id=>document.getElementById(id);
+let worker;
+function clean(text) {
+  const decoder=document.createElement('textarea');
+  decoder.innerHTML=text.replace(/</g,'&lt;');
+  return decoder.value.replace(/\(view spoiler\)\s*\[?|\(hide spoiler\)\s*\]?/gi,'')
+    .replace(/<\/?spoiler\b[^>]*>|\[\/?spoiler\]/gi,'')
+    .replace(/^\W*(?:spoilers?|spoiler alert|spoiler warning|warning spoilers?)\W*$/i,'')
+    .replace(/^\s*(?:\*+\s*)?(?:spoiler alert|spoiler warning)\s*(?::|\*+)\s*/i,'')
+    .replace(/\s+/g,' ').trim();
+}
+function analyze(text,mode) {
+  const segments=new Intl.Segmenter('en',{granularity:'sentence'}).segment(text);
+  const rows=Array.from(segments,s=>({text:s.segment,cleaned:clean(s.segment)}));
+  return new Promise((resolve,reject)=>{
+    if(!worker)worker=new Worker('./review-worker.js',{type:'module'});
+    worker.onerror=()=>{worker.terminate();worker=null;reject(Error('브라우저 실행 파일을 불러올 수 없습니다. 페이지를 새로 고쳐 주세요.'))};
+    worker.onmessage=({data})=>{
+      if(data.status)el('status').textContent=data.status;
+      else if(data.error)reject(Error(data.error));
+      else resolve(data.items);
+    };
+    worker.postMessage({rows,mode});
+  });
+}
+el('example').onclick=()=>{el('input').value='I enjoyed the mystery. The detective was the killer.';el('input').focus()};
+function render(items){
+  const review=el('review');review.replaceChildren();
+  for(const item of items){
+    if(!item.hide){review.append(document.createTextNode(item.text));continue}
+    const b=document.createElement('button');b.type='button';
+    function toggle(open){
+      b.className=open?'opened':'mask';b.textContent=open?item.text:'가린 문장 열기';
+      b.setAttribute('aria-expanded',String(open));b.title=open?'다시 가리기':'문장 보기';b.onclick=()=>toggle(!open)
+    }
+    toggle(false);review.append(b)
+  }
+  el('counts').textContent=items.length+'문장 중 '+items.filter(s=>s.hide).length+'문장 가림';
+  el('input').closest('section').hidden=true;el('result').hidden=false;el('edit').focus()
+}
+el('edit').onclick=()=>{el('result').hidden=true;el('input').closest('section').hidden=false;el('input').focus()};
+el('go').onclick=async()=>{
+  const text=el('input').value,mode=el('mode').value;
+  if(!/[a-z]/i.test(text)){el('status').textContent='영어 리뷰를 입력해 주세요.';return}
+  const buttons=['go','example','mode','input'];buttons.forEach(id=>el(id).disabled=true);
+  el('status').textContent='문장과 앞뒤 문맥을 읽는 중…';
+  try{
+    const items=await analyze(text,mode);
+    render(items);el('status').textContent=''
+  }catch(e){el('status').textContent=e.message||'모델 연결을 확인해 주세요.'}
+  finally{buttons.forEach(id=>el(id).disabled=false)}
+};
+</script></html>
